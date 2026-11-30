@@ -306,7 +306,7 @@ function AdminRemote({ onSwitchToTv }) {
   // 發送即時廣播
   const handleSendInstant = async (e) => {
     e.preventDefault();
-    if (!pin.trim()) return alert('請先輸入遙控驗證密碼（預設 8888）！');
+    if (!pin.trim()) return alert('請先輸入遙控驗證密碼！');
     if (!text.trim()) return alert('請輸入要提醒學生的內容！');
 
     setSending(true);
