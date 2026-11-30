@@ -22,7 +22,9 @@ import {
   CheckCircle2,
   Plus,
   Settings,
-  Tv
+  Tv,
+  Bell,
+  X
 } from 'lucide-react';
 
 export default function App() {
@@ -39,17 +41,44 @@ export default function App() {
 }
 
 // ==========================================
-// 1. 教室大電視顯示端 (TvDashboard)
+// 1. 教室大電視顯示端 (右下角精巧浮動卡片版)
 // ==========================================
 function TvDashboard({ onSwitchToAdmin }) {
   const [now, setNow] = useState(new Date());
   const [audioEnabled, setAudioEnabled] = useState(false);
+  const [notifPermission, setNotifPermission] = useState(
+    'Notification' in window ? Notification.permission : 'denied'
+  );
   const [activeAlert, setActiveAlert] = useState(null);
   const [schedules, setSchedules] = useState([]);
   const lastTriggeredRef = useRef('');
   const lastDocIdRef = useRef(null);
+  const alertTimerRef = useRef(null);
 
-  // 防止電視螢幕休眠
+  // 合成清脆「叮咚」提示音
+  const playChime = () => {
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const ctx = new AudioCtx();
+      const notes = [659.25, 523.25];
+      notes.forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(freq, ctx.currentTime + idx * 0.45);
+        gain.gain.setValueAtTime(0.3, ctx.currentTime + idx * 0.45);
+        gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + idx * 0.45 + 0.8);
+        osc.connect(gain);
+        gain.connect(ctx.destination);
+        osc.start(ctx.currentTime + idx * 0.45);
+        osc.stop(ctx.currentTime + idx * 0.45 + 0.85);
+      });
+    } catch (e) {
+      console.log('音效播放受限:', e);
+    }
+  };
+
+  // 防止螢幕休眠
   useEffect(() => {
     let wakeLock = null;
     const requestWakeLock = async () => {
@@ -57,26 +86,25 @@ function TvDashboard({ onSwitchToAdmin }) {
         if ('wakeLock' in navigator) {
           wakeLock = await navigator.wakeLock.request('screen');
         }
-      } catch (err) {
-        console.log('WakeLock 啟動失敗:', err);
-      }
+      } catch (err) {}
     };
     requestWakeLock();
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') requestWakeLock();
+      if (document.visibilityState === 'visible') {
+        requestWakeLock();
+        document.title = '班級智慧看板';
+      }
     };
     document.addEventListener('visibilitychange', handleVisibility);
     return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, []);
 
-  // 從 Firebase 即時讀取「每日固定排程」
+  // 讀取每日固定排程
   useEffect(() => {
     const q = query(collection(db, 'schedules'), orderBy('time', 'asc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
-      setSchedules(list);
+    return onSnapshot(q, (snapshot) => {
+      setSchedules(snapshot.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
-    return () => unsubscribe();
   }, []);
 
   // 每秒更新時鐘 & 比對雲端排程
@@ -85,7 +113,7 @@ function TvDashboard({ onSwitchToAdmin }) {
       const current = new Date();
       setNow(current);
 
-      const hhmm = current.toTimeString().slice(0, 5); // "HH:mm"
+      const hhmm = current.toTimeString().slice(0, 5);
       const todayKey = `${current.toDateString()}-${hhmm}`;
 
       if (lastTriggeredRef.current !== todayKey) {
@@ -97,7 +125,7 @@ function TvDashboard({ onSwitchToAdmin }) {
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [schedules, audioEnabled]);
+  }, [schedules, audioEnabled, notifPermission]);
 
   // 監聽 iPhone 即時廣播指令
   useEffect(() => {
@@ -125,36 +153,79 @@ function TvDashboard({ onSwitchToAdmin }) {
     });
 
     return () => unsubscribe();
-  }, [audioEnabled]);
+  }, [audioEnabled, notifPermission]);
 
+  // 核心觸發：右下角浮動卡片 + 叮咚鐘聲 + 語音朗讀 + 背景橫幅通知
   const triggerRobot = (text, durationSec, sourceLabel) => {
-    setActiveAlert({ text, sourceLabel });
+    if (alertTimerRef.current) clearTimeout(alertTimerRef.current);
 
-    if (audioEnabled && 'speechSynthesis' in window) {
-      window.speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(`各位同學請注意，${text}`);
-      utterance.lang = 'zh-TW';
-      utterance.rate = 0.95;
-      utterance.pitch = 1.1;
-      window.speechSynthesis.speak(utterance);
+    setActiveAlert({
+      text,
+      sourceLabel,
+      durationSec,
+      triggeredAt: Date.now()
+    });
+
+    if (document.hidden || !document.hasFocus()) {
+      document.title = `🚨 【${sourceLabel}】${text}`;
+      if ('Notification' in window && Notification.permission === 'granted') {
+        const sysNotif = new Notification(`🤖 教室機器人 • ${sourceLabel}`, {
+          body: text,
+          requireInteraction: true
+        });
+        sysNotif.onclick = () => {
+          sysNotif.close();
+        };
+      }
     }
 
-    setTimeout(() => {
+    if (audioEnabled) {
+      playChime();
+      if ('speechSynthesis' in window) {
+        window.speechSynthesis.cancel();
+        setTimeout(() => {
+          const utterance = new SpeechSynthesisUtterance(
+            `各位同學請注意，${text}。再重複一次，${text}`
+          );
+          utterance.lang = 'zh-TW';
+          utterance.rate = 0.92;
+          utterance.pitch = 1.1;
+          window.speechSynthesis.speak(utterance);
+        }, 950);
+      }
+    }
+
+    alertTimerRef.current = setTimeout(() => {
       setActiveAlert(null);
+      document.title = '班級智慧看板';
     }, durationSec * 1000);
   };
 
-  const enableAudio = () => {
+  const closeAlert = () => {
+    if (alertTimerRef.current) clearTimeout(alertTimerRef.current);
+    setActiveAlert(null);
+    document.title = '班級智慧看板';
+  };
+
+  const enableAllAlerts = async () => {
     setAudioEnabled(true);
-    const utterance = new SpeechSynthesisUtterance('教室小幫手語音系統已啟動');
-    utterance.lang = 'zh-TW';
-    window.speechSynthesis.speak(utterance);
+    playChime();
+    if ('speechSynthesis' in window) {
+      const utterance = new SpeechSynthesisUtterance('教室機器人語音與通知已啟動');
+      utterance.lang = 'zh-TW';
+      window.speechSynthesis.speak(utterance);
+    }
+
+    if ('Notification' in window && Notification.permission !== 'granted') {
+      const perm = await Notification.requestPermission();
+      setNotifPermission(perm);
+    }
   };
 
   return (
     <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between p-6 md:p-8 select-none overflow-hidden relative">
       {/* 頂部狀態列 */}
-      <div className="flex justify-between items-center border-b border-slate-800 pb-4">
+      <div className="flex flex-wrap justify-between items-center gap-3 border-b border-slate-800 pb-4">
         <div className="flex items-center gap-3">
           <div className="w-4 h-4 rounded-full bg-emerald-400 animate-pulse" />
           <span className="text-lg md:text-xl font-bold tracking-wider text-slate-300">
@@ -162,18 +233,20 @@ function TvDashboard({ onSwitchToAdmin }) {
           </span>
         </div>
 
-        {!audioEnabled ? (
-          <button
-            onClick={enableAudio}
-            className="flex items-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-base md:text-lg animate-bounce shadow-lg"
-          >
-            <VolumeX className="w-5 h-5" /> 點此啟動語音音效
-          </button>
-        ) : (
-          <div className="flex items-center gap-2 text-emerald-400 bg-emerald-950/50 border border-emerald-800 px-4 py-2 rounded-xl">
-            <Volume2 className="w-5 h-5" /> <span>語音待命中</span>
-          </div>
-        )}
+        <div className="flex items-center gap-3">
+          {!audioEnabled || notifPermission !== 'granted' ? (
+            <button
+              onClick={enableAllAlerts}
+              className="flex items-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-base md:text-lg animate-bounce shadow-lg"
+            >
+              <Bell className="w-5 h-5" /> 點此啟動語音與跨畫面通知
+            </button>
+          ) : (
+            <div className="flex items-center gap-2 text-emerald-400 bg-emerald-950/50 border border-emerald-800 px-4 py-2 rounded-xl text-sm md:text-base">
+              <Volume2 className="w-5 h-5" /> <span>語音 ＋ 角落通知待命中</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* 中央數位時鐘與今日作息 */}
@@ -222,7 +295,7 @@ function TvDashboard({ onSwitchToAdmin }) {
 
       {/* 底部狀態列與手機切換入口 */}
       <div className="flex justify-between items-center text-slate-500 text-sm">
-        <span>系統全自動運行中 • 支援導師遠端即時插播</span>
+        <span>提示：通知將從右下角滑出，不遮擋中央教學畫面</span>
         <button
           onClick={onSwitchToAdmin}
           className="flex items-center gap-1.5 text-slate-400 hover:text-sky-400 bg-slate-900 px-3 py-1.5 rounded-lg border border-slate-800"
@@ -231,29 +304,57 @@ function TvDashboard({ onSwitchToAdmin }) {
         </button>
       </div>
 
-      {/* 機器人全螢幕彈窗動畫 */}
+      {/* 右下角精巧機器人浮動通知卡片 */}
       {activeAlert && (
-        <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-50 flex items-center justify-center p-6 md:p-8">
-          <div className="bg-gradient-to-br from-indigo-900 via-slate-900 to-slate-950 border-4 border-sky-400 rounded-[2.5rem] max-w-5xl w-full p-8 md:p-12 shadow-[0_0_80px_rgba(56,189,248,0.4)] flex flex-col items-center text-center relative">
-            <div className="bg-sky-400 text-slate-950 font-black px-6 py-2 rounded-full text-xl mb-6 flex items-center gap-2">
-              <Sparkles className="w-6 h-6" /> {activeAlert.sourceLabel}
+        <div
+          key={activeAlert.triggeredAt}
+          className="fixed bottom-6 right-6 z-50 w-[92vw] max-w-md bg-slate-900/95 backdrop-blur-md border-2 border-sky-400 rounded-3xl shadow-[0_12px_40px_rgba(14,165,233,0.35)] overflow-hidden transition-all duration-300"
+        >
+          <div className="p-5 flex items-start gap-4">
+            <div className="relative shrink-0 mt-1">
+              <span className="absolute -top-1 -right-1 flex h-3.5 w-3.5">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-3.5 w-3.5 bg-amber-400"></span>
+              </span>
+              <div className="w-14 h-14 bg-sky-500/20 border-2 border-sky-400 rounded-2xl flex items-center justify-center">
+                <Bot className="w-8 h-8 text-sky-300 animate-bounce" />
+              </div>
             </div>
 
-            <div className="w-32 h-32 md:w-40 md:h-40 bg-sky-500/20 border-4 border-sky-400 rounded-full flex items-center justify-center mb-8 animate-bounce">
-              <Bot className="w-20 h-20 md:w-24 md:h-24 text-sky-300" />
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <span className="inline-flex items-center gap-1 bg-sky-400/20 text-sky-300 border border-sky-400/30 text-xs font-bold px-2.5 py-0.5 rounded-full">
+                  <Sparkles className="w-3.5 h-3.5" /> {activeAlert.sourceLabel}
+                </span>
+                <button
+                  onClick={closeAlert}
+                  className="text-slate-400 hover:text-white p-1 rounded-lg hover:bg-slate-800 transition"
+                  title="關閉通知"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <p className="text-xl font-bold text-white leading-snug break-words">
+                {activeAlert.text}
+              </p>
             </div>
-
-            <div className="text-4xl md:text-6xl font-black text-white leading-snug tracking-wide">
-              {activeAlert.text}
-            </div>
-
-            <button
-              onClick={() => setActiveAlert(null)}
-              className="mt-10 bg-slate-800 hover:bg-slate-700 text-slate-300 px-8 py-3 rounded-xl text-xl border border-slate-600"
-            >
-              知道了（關閉視窗）
-            </button>
           </div>
+
+          <div className="h-1.5 w-full bg-slate-800">
+            <div
+              className="h-full bg-gradient-to-r from-sky-400 to-amber-400"
+              style={{
+                animation: `shrinkWidth ${activeAlert.durationSec}s linear forwards`
+              }}
+            />
+          </div>
+
+          <style>{`
+            @keyframes shrinkWidth {
+              from { width: 100%; }
+              to { width: 0%; }
+            }
+          `}</style>
         </div>
       )}
     </div>
@@ -264,16 +365,14 @@ function TvDashboard({ onSwitchToAdmin }) {
 // 2. iPhone 手機遠端遙控端 (AdminRemote)
 // ==========================================
 function AdminRemote({ onSwitchToTv }) {
-  const [tab, setTab] = useState('instant'); // 'instant' | 'schedule'
+  const [tab, setTab] = useState('instant');
   const [pin, setPin] = useState(() => localStorage.getItem('robot_pin') || '');
 
-  // 即時廣播狀態
   const [text, setText] = useState('');
   const [duration, setDuration] = useState(30);
   const [sending, setSending] = useState(false);
   const [history, setHistory] = useState([]);
 
-  // 定時排程狀態
   const [schedTime, setSchedTime] = useState('07:50');
   const [schedText, setSchedText] = useState('');
   const [schedDuration, setSchedDuration] = useState(30);
@@ -287,7 +386,6 @@ function AdminRemote({ onSwitchToTv }) {
     '下一節課要帶圓規與直尺，請大家先準備好。'
   ];
 
-  // 監聽歷史廣播紀錄
   useEffect(() => {
     const q = query(collection(db, 'reminders'), orderBy('createdAt', 'desc'), limit(5));
     return onSnapshot(q, (snap) => {
@@ -295,7 +393,6 @@ function AdminRemote({ onSwitchToTv }) {
     });
   }, []);
 
-  // 監聽每日排程清單
   useEffect(() => {
     const q = query(collection(db, 'schedules'), orderBy('time', 'asc'));
     return onSnapshot(q, (snap) => {
@@ -303,10 +400,9 @@ function AdminRemote({ onSwitchToTv }) {
     });
   }, []);
 
-  // 發送即時廣播
   const handleSendInstant = async (e) => {
     e.preventDefault();
-    if (!pin.trim()) return alert('請先輸入遙控驗證密碼！');
+    if (!pin.trim()) return alert('請先輸入遙控驗證密碼（預設 8888）！');
     if (!text.trim()) return alert('請輸入要提醒學生的內容！');
 
     setSending(true);
@@ -320,7 +416,7 @@ function AdminRemote({ onSwitchToTv }) {
         createdAt: Date.now()
       });
       setText('');
-      alert('已發送！教室大電視已跳出機器人提醒。');
+      alert('已發送！教室畫面右下角已跳出機器人提醒。');
     } catch (err) {
       console.error(err);
       alert('發送失敗！請確認 PIN 碼是否正確，或 Firebase 規則是否已發布。');
@@ -329,10 +425,9 @@ function AdminRemote({ onSwitchToTv }) {
     }
   };
 
-  // 新增每日定時排程
   const handleAddSchedule = async (e) => {
     e.preventDefault();
-    if (!pin.trim()) return alert('請先輸入遙控驗證密碼！');
+    if (!pin.trim()) return alert('請先輸入遙控驗證密碼（預設 8888）！');
     if (!schedTime || !schedText.trim()) return alert('請選擇時間並輸入提醒內容！');
 
     setSavingSched(true);
@@ -356,7 +451,6 @@ function AdminRemote({ onSwitchToTv }) {
     }
   };
 
-  // 刪除排程
   const handleDeleteSchedule = async (id) => {
     if (!pin.trim()) return alert('請先在上方輸入驗證密碼才能刪除！');
     if (!window.confirm('確定要刪除這筆每日排程嗎？')) return;
@@ -371,7 +465,6 @@ function AdminRemote({ onSwitchToTv }) {
 
   return (
     <div className="min-h-screen bg-slate-950 text-white p-5 max-w-md mx-auto pb-16">
-      {/* 頂部標題與切換回電視端按鈕 */}
       <div className="flex items-center justify-between mb-5 pt-2">
         <div className="flex items-center gap-3">
           <div className="p-2.5 bg-sky-500/20 rounded-2xl border border-sky-500/40">
@@ -390,7 +483,6 @@ function AdminRemote({ onSwitchToTv }) {
         </button>
       </div>
 
-      {/* 共用 PIN 碼輸入框 */}
       <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 mb-4">
         <label className="text-xs text-slate-400 flex items-center gap-1 mb-1.5">
           <Lock className="w-3.5 h-3.5 text-amber-400" /> 遙控驗證密碼（設定一次自動記憶）
@@ -400,12 +492,11 @@ function AdminRemote({ onSwitchToTv }) {
           inputMode="numeric"
           value={pin}
           onChange={(e) => setPin(e.target.value)}
-          placeholder="請輸入密碼"
+          placeholder="請輸入密碼（預設 8888）"
           className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-base text-white focus:border-sky-400 outline-none"
         />
       </div>
 
-      {/* 功能分頁切換 */}
       <div className="grid grid-cols-2 gap-2 bg-slate-900 p-1.5 rounded-2xl border border-slate-800 mb-5">
         <button
           type="button"
@@ -431,7 +522,6 @@ function AdminRemote({ onSwitchToTv }) {
         </button>
       </div>
 
-      {/* 分頁一：即時喊話廣播 */}
       {tab === 'instant' && (
         <>
           <form
@@ -489,7 +579,6 @@ function AdminRemote({ onSwitchToTv }) {
             </button>
           </form>
 
-          {/* 最近發送紀錄 */}
           <div className="mt-6">
             <h3 className="text-sm font-semibold text-slate-400 mb-3">最近廣播紀錄</h3>
             <div className="space-y-2">
@@ -515,7 +604,6 @@ function AdminRemote({ onSwitchToTv }) {
         </>
       )}
 
-      {/* 分頁二：每日定時排程管理 */}
       {tab === 'schedule' && (
         <>
           <form
@@ -566,7 +654,6 @@ function AdminRemote({ onSwitchToTv }) {
             </button>
           </form>
 
-          {/* 已設定的每日排程列表 */}
           <div className="mt-6">
             <h3 className="text-sm font-semibold text-slate-400 mb-3">
               目前已設定的排程（共 {schedules.length} 筆）
