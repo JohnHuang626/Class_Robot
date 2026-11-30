@@ -8,7 +8,7 @@ import {
   orderBy,
   limit,
   deleteDoc,
-  doc,
+  doc
 } from 'firebase/firestore';
 import {
   Bot,
@@ -20,51 +20,36 @@ import {
   Lock,
   Sparkles,
   CheckCircle2,
+  Plus,
+  Settings,
+  Tv
 } from 'lucide-react';
 
-// ★ 在這裡自訂每天固定自動跳出的作息提醒 (24小時制 HH:mm)
-const DAILY_SCHEDULES = [
-  {
-    time: '07:50',
-    text: '早自習時間到！請大家安靜坐好，各科小老師開始收齊作業。',
-    duration: 30,
-  },
-  {
-    time: '12:25',
-    text: '午休時間到了，請大家趴下休息，保持教室安靜。',
-    duration: 25,
-  },
-  {
-    time: '15:50',
-    text: '打掃時間開始！請負責同學確實做好環境清潔與資源回收。',
-    duration: 30,
-  },
-  {
-    time: '16:45',
-    text: '準備放學囉！請檢查抽屜、關閉門窗與電燈，注意回家安全。',
-    duration: 30,
-  },
-];
-
 export default function App() {
-  // 透過網址 ?mode=admin 判斷是否為 iPhone 遙控模式
-  const isAdmin =
-    new URLSearchParams(window.location.search).get('mode') === 'admin';
+  const [mode, setMode] = useState(() => {
+    const params = new URLSearchParams(window.location.search);
+    return params.get('mode') === 'admin' ? 'admin' : 'tv';
+  });
 
-  return isAdmin ? <AdminRemote /> : <TvDashboard />;
+  return mode === 'admin' ? (
+    <AdminRemote onSwitchToTv={() => setMode('tv')} />
+  ) : (
+    <TvDashboard onSwitchToAdmin={() => setMode('admin')} />
+  );
 }
 
 // ==========================================
 // 1. 教室大電視顯示端 (TvDashboard)
 // ==========================================
-function TvDashboard() {
+function TvDashboard({ onSwitchToAdmin }) {
   const [now, setNow] = useState(new Date());
   const [audioEnabled, setAudioEnabled] = useState(false);
   const [activeAlert, setActiveAlert] = useState(null);
-  const lastTriggeredRef = useRef(''); // 避免同一分鐘重複觸發固定排程
-  const lastDocIdRef = useRef(null); // 記錄最新一筆雲端指令 ID
+  const [schedules, setSchedules] = useState([]);
+  const lastTriggeredRef = useRef('');
+  const lastDocIdRef = useRef(null);
 
-  // 防止電視螢幕休眠 (Screen Wake Lock API)
+  // 防止電視螢幕休眠
   useEffect(() => {
     let wakeLock = null;
     const requestWakeLock = async () => {
@@ -77,38 +62,46 @@ function TvDashboard() {
       }
     };
     requestWakeLock();
-    document.addEventListener('visibilitychange', () => {
+    const handleVisibility = () => {
       if (document.visibilityState === 'visible') requestWakeLock();
-    });
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => document.removeEventListener('visibilitychange', handleVisibility);
   }, []);
 
-  // 每秒更新時鐘 & 檢查固定排程
+  // 從 Firebase 即時讀取「每日固定排程」
+  useEffect(() => {
+    const q = query(collection(db, 'schedules'), orderBy('time', 'asc'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const list = snapshot.docs.map((d) => ({ id: d.id, ...d.data() }));
+      setSchedules(list);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  // 每秒更新時鐘 & 比對雲端排程
   useEffect(() => {
     const timer = setInterval(() => {
       const current = new Date();
       setNow(current);
 
-      const hhmm = current.toTimeString().slice(0, 5); // 取得 "HH:mm"
+      const hhmm = current.toTimeString().slice(0, 5); // "HH:mm"
       const todayKey = `${current.toDateString()}-${hhmm}`;
 
       if (lastTriggeredRef.current !== todayKey) {
-        const matched = DAILY_SCHEDULES.find((item) => item.time === hhmm);
+        const matched = schedules.find((item) => item.time === hhmm);
         if (matched) {
           lastTriggeredRef.current = todayKey;
-          triggerRobot(matched.text, matched.duration, '定時作息提醒');
+          triggerRobot(matched.text, matched.duration || 30, '定時作息提醒');
         }
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, [audioEnabled]);
+  }, [schedules, audioEnabled]);
 
-  // 監聽 Firebase 雲端即時指令 (iPhone 發送過來的訊息)
+  // 監聽 iPhone 即時廣播指令
   useEffect(() => {
-    const q = query(
-      collection(db, 'reminders'),
-      orderBy('createdAt', 'desc'),
-      limit(1)
-    );
+    const q = query(collection(db, 'reminders'), orderBy('createdAt', 'desc'), limit(1));
     let isInitialLoad = true;
 
     const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -117,7 +110,6 @@ function TvDashboard() {
           const data = change.doc.data();
           const docId = change.doc.id;
 
-          // 剛打開電視網頁時，不重複播報歷史舊訊息
           if (isInitialLoad) {
             lastDocIdRef.current = docId;
             return;
@@ -135,27 +127,23 @@ function TvDashboard() {
     return () => unsubscribe();
   }, [audioEnabled]);
 
-  // 觸發機器人彈窗 + 語音朗讀
   const triggerRobot = (text, durationSec, sourceLabel) => {
     setActiveAlert({ text, sourceLabel });
 
-    // 語音朗讀 (Web Speech API)
     if (audioEnabled && 'speechSynthesis' in window) {
       window.speechSynthesis.cancel();
       const utterance = new SpeechSynthesisUtterance(`各位同學請注意，${text}`);
       utterance.lang = 'zh-TW';
-      utterance.rate = 0.95; // 語速稍慢更清晰
-      utterance.pitch = 1.1; // 音調略高較有精神
+      utterance.rate = 0.95;
+      utterance.pitch = 1.1;
       window.speechSynthesis.speak(utterance);
     }
 
-    // 時間到自動關閉彈窗
     setTimeout(() => {
       setActiveAlert(null);
     }, durationSec * 1000);
   };
 
-  // 首次點擊解鎖瀏覽器音效權限
   const enableAudio = () => {
     setAudioEnabled(true);
     const utterance = new SpeechSynthesisUtterance('教室小幫手語音系統已啟動');
@@ -164,22 +152,22 @@ function TvDashboard() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between p-8 select-none overflow-hidden relative">
+    <div className="min-h-screen bg-slate-950 text-white flex flex-col justify-between p-6 md:p-8 select-none overflow-hidden relative">
       {/* 頂部狀態列 */}
       <div className="flex justify-between items-center border-b border-slate-800 pb-4">
         <div className="flex items-center gap-3">
           <div className="w-4 h-4 rounded-full bg-emerald-400 animate-pulse" />
-          <span className="text-xl font-bold tracking-wider text-slate-300">
-            302 班級智慧看板 • 雲端連線中
+          <span className="text-lg md:text-xl font-bold tracking-wider text-slate-300">
+            班級智慧看板 • 雲端連線中
           </span>
         </div>
 
         {!audioEnabled ? (
           <button
             onClick={enableAudio}
-            className="flex items-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-6 py-3 rounded-xl text-lg animate-bounce shadow-lg"
+            className="flex items-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold px-5 py-2.5 rounded-xl text-base md:text-lg animate-bounce shadow-lg"
           >
-            <VolumeX className="w-6 h-6" /> 點此啟動語音播報音效
+            <VolumeX className="w-5 h-5" /> 點此啟動語音音效
           </button>
         ) : (
           <div className="flex items-center gap-2 text-emerald-400 bg-emerald-950/50 border border-emerald-800 px-4 py-2 rounded-xl">
@@ -188,20 +176,20 @@ function TvDashboard() {
         )}
       </div>
 
-      {/* 中央超大數位時鐘與今日作息 */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 my-auto items-center">
-        <div className="lg:col-span-2 flex flex-col items-center justify-center bg-slate-900/80 border border-slate-800 rounded-3xl p-12 shadow-2xl">
-          <div className="text-3xl text-sky-400 font-semibold mb-4">
+      {/* 中央數位時鐘與今日作息 */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 my-auto items-center py-6">
+        <div className="lg:col-span-2 flex flex-col items-center justify-center bg-slate-900/80 border border-slate-800 rounded-3xl p-8 md:p-12 shadow-2xl">
+          <div className="text-2xl md:text-3xl text-sky-400 font-semibold mb-4">
             {now.toLocaleDateString('zh-TW', {
               year: 'numeric',
               month: 'long',
               day: 'numeric',
-              weekday: 'long',
+              weekday: 'long'
             })}
           </div>
-          <div className="text-[11rem] leading-none font-black tracking-tight text-white font-mono">
+          <div className="text-7xl sm:text-9xl xl:text-[11rem] leading-none font-black tracking-tight text-white font-mono">
             {now.toTimeString().slice(0, 5)}
-            <span className="text-5xl text-slate-500 ml-3">
+            <span className="text-3xl md:text-5xl text-slate-500 ml-3">
               {now.toTimeString().slice(6, 8)}
             </span>
           </div>
@@ -210,45 +198,52 @@ function TvDashboard() {
         {/* 右側自動排程清單 */}
         <div className="bg-slate-900/60 border border-slate-800 rounded-3xl p-6 h-full flex flex-col justify-center">
           <h2 className="text-2xl font-bold text-amber-400 mb-4 flex items-center gap-2">
-            <Clock className="w-6 h-6" /> 今日自動提醒排程
+            <Clock className="w-6 h-6" /> 每日自動提醒排程
           </h2>
-          <div className="space-y-3">
-            {DAILY_SCHEDULES.map((item, idx) => (
-              <div
-                key={idx}
-                className="bg-slate-800/80 p-4 rounded-2xl border border-slate-700/50"
-              >
-                <div className="text-sky-400 font-mono font-bold text-xl">
-                  {item.time}
+          {schedules.length === 0 ? (
+            <div className="text-slate-400 text-base py-8 text-center border border-dashed border-slate-800 rounded-2xl">
+              目前尚未設定排程，請用手機遙控器新增
+            </div>
+          ) : (
+            <div className="space-y-3 max-h-[420px] overflow-y-auto pr-1">
+              {schedules.map((item) => (
+                <div
+                  key={item.id}
+                  className="bg-slate-800/80 p-4 rounded-2xl border border-slate-700/50"
+                >
+                  <div className="text-sky-400 font-mono font-bold text-xl">{item.time}</div>
+                  <div className="text-slate-200 text-lg mt-1">{item.text}</div>
                 </div>
-                <div className="text-slate-200 text-lg mt-1">{item.text}</div>
-              </div>
-            ))}
-          </div>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
-      {/* 底部提示 */}
-      <div className="text-center text-slate-500 text-sm">
-        系統全自動運行中 • 支援導師遠端即時插播
+      {/* 底部狀態列與手機切換入口 */}
+      <div className="flex justify-between items-center text-slate-500 text-sm">
+        <span>系統全自動運行中 • 支援導師遠端即時插播</span>
+        <button
+          onClick={onSwitchToAdmin}
+          className="flex items-center gap-1.5 text-slate-400 hover:text-sky-400 bg-slate-900 px-3 py-1.5 rounded-lg border border-slate-800"
+        >
+          <Settings className="w-4 h-4" /> 手機遙控後台
+        </button>
       </div>
 
-      {/* ★ 機器人全螢幕彈窗動畫 */}
+      {/* 機器人全螢幕彈窗動畫 */}
       {activeAlert && (
-        <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-50 flex items-center justify-center p-8 animate-fadeIn">
-          <div className="bg-gradient-to-br from-indigo-900 via-slate-900 to-slate-950 border-4 border-sky-400 rounded-[2.5rem] max-w-5xl w-full p-12 shadow-[0_0_80px_rgba(56,189,248,0.4)] flex flex-col items-center text-center relative">
-            {/* 標籤 */}
+        <div className="fixed inset-0 bg-slate-950/90 backdrop-blur-md z-50 flex items-center justify-center p-6 md:p-8">
+          <div className="bg-gradient-to-br from-indigo-900 via-slate-900 to-slate-950 border-4 border-sky-400 rounded-[2.5rem] max-w-5xl w-full p-8 md:p-12 shadow-[0_0_80px_rgba(56,189,248,0.4)] flex flex-col items-center text-center relative">
             <div className="bg-sky-400 text-slate-950 font-black px-6 py-2 rounded-full text-xl mb-6 flex items-center gap-2">
               <Sparkles className="w-6 h-6" /> {activeAlert.sourceLabel}
             </div>
 
-            {/* 機器人頭像動畫 */}
-            <div className="w-40 h-40 bg-sky-500/20 border-4 border-sky-400 rounded-full flex items-center justify-center mb-8 animate-bounce">
-              <Bot className="w-24 h-24 text-sky-300" />
+            <div className="w-32 h-32 md:w-40 md:h-40 bg-sky-500/20 border-4 border-sky-400 rounded-full flex items-center justify-center mb-8 animate-bounce">
+              <Bot className="w-20 h-20 md:w-24 md:h-24 text-sky-300" />
             </div>
 
-            {/* 提醒文字 */}
-            <div className="text-5xl md:text-6xl font-black text-white leading-snug tracking-wide">
+            <div className="text-4xl md:text-6xl font-black text-white leading-snug tracking-wide">
               {activeAlert.text}
             </div>
 
@@ -268,167 +263,338 @@ function TvDashboard() {
 // ==========================================
 // 2. iPhone 手機遠端遙控端 (AdminRemote)
 // ==========================================
-function AdminRemote() {
+function AdminRemote({ onSwitchToTv }) {
+  const [tab, setTab] = useState('instant'); // 'instant' | 'schedule'
   const [pin, setPin] = useState(() => localStorage.getItem('robot_pin') || '');
+
+  // 即時廣播狀態
   const [text, setText] = useState('');
   const [duration, setDuration] = useState(30);
   const [sending, setSending] = useState(false);
   const [history, setHistory] = useState([]);
 
-  // 快捷常用指令
+  // 定時排程狀態
+  const [schedTime, setSchedTime] = useState('07:50');
+  const [schedText, setSchedText] = useState('');
+  const [schedDuration, setSchedDuration] = useState(30);
+  const [schedules, setSchedules] = useState([]);
+  const [savingSched, setSavingSched] = useState(false);
+
   const quickTemplates = [
     '請數學小老師現在把習作收齊送到辦公室。',
     '現在請大家安靜自習，不要講話。',
     '請副班長點名並確認未到同學名單。',
-    '下一節課要帶圓規與直尺，請大家先準備好。',
+    '下一節課要帶圓規與直尺，請大家先準備好。'
   ];
 
+  // 監聽歷史廣播紀錄
   useEffect(() => {
-    const q = query(
-      collection(db, 'reminders'),
-      orderBy('createdAt', 'desc'),
-      limit(5)
-    );
+    const q = query(collection(db, 'reminders'), orderBy('createdAt', 'desc'), limit(5));
     return onSnapshot(q, (snap) => {
       setHistory(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
   }, []);
 
-  const handleSend = async (e) => {
+  // 監聽每日排程清單
+  useEffect(() => {
+    const q = query(collection(db, 'schedules'), orderBy('time', 'asc'));
+    return onSnapshot(q, (snap) => {
+      setSchedules(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+    });
+  }, []);
+
+  // 發送即時廣播
+  const handleSendInstant = async (e) => {
     e.preventDefault();
-    if (!text.trim() || !pin.trim()) return alert('請輸入密碼與提醒內容！');
+    if (!pin.trim()) return alert('請先輸入遙控驗證密碼（預設 8888）！');
+    if (!text.trim()) return alert('請輸入要提醒學生的內容！');
 
     setSending(true);
-    localStorage.setItem('robot_pin', pin); // 記住密碼免重複輸入
+    localStorage.setItem('robot_pin', pin.trim());
 
     try {
       await addDoc(collection(db, 'reminders'), {
         text: text.trim(),
         duration: Number(duration),
         pin: pin.trim(),
-        createdAt: Date.now(),
+        createdAt: Date.now()
       });
       setText('');
       alert('已發送！教室大電視已跳出機器人提醒。');
     } catch (err) {
-      alert('發送失敗，請確認密碼是否正確（預設 8888）！');
+      console.error(err);
+      alert('發送失敗！請確認 PIN 碼是否正確，或 Firebase 規則是否已發布。');
     } finally {
       setSending(false);
     }
   };
 
+  // 新增每日定時排程
+  const handleAddSchedule = async (e) => {
+    e.preventDefault();
+    if (!pin.trim()) return alert('請先輸入遙控驗證密碼（預設 8888）！');
+    if (!schedTime || !schedText.trim()) return alert('請選擇時間並輸入提醒內容！');
+
+    setSavingSched(true);
+    localStorage.setItem('robot_pin', pin.trim());
+
+    try {
+      await addDoc(collection(db, 'schedules'), {
+        time: schedTime,
+        text: schedText.trim(),
+        duration: Number(schedDuration),
+        pin: pin.trim(),
+        createdAt: Date.now()
+      });
+      setSchedText('');
+      alert(`已新增每日 ${schedTime} 自動提醒！`);
+    } catch (err) {
+      console.error(err);
+      alert('新增排程失敗！請確認 PIN 碼與 Firebase schedules 規則是否正確。');
+    } finally {
+      setSavingSched(false);
+    }
+  };
+
+  // 刪除排程
+  const handleDeleteSchedule = async (id) => {
+    if (!pin.trim()) return alert('請先在上方輸入驗證密碼才能刪除！');
+    if (!window.confirm('確定要刪除這筆每日排程嗎？')) return;
+
+    try {
+      await deleteDoc(doc(db, 'schedules', id));
+    } catch (err) {
+      console.error(err);
+      alert('刪除失敗，請確認密碼與 Firebase 規則！');
+    }
+  };
+
   return (
-    <div className="min-h-screen bg-slate-950 text-white p-5 max-w-md mx-auto">
-      <div className="flex items-center gap-3 mb-6 pt-2">
-        <div className="p-3 bg-sky-500/20 rounded-2xl border border-sky-500/40">
-          <Bot className="w-8 h-8 text-sky-400" />
-        </div>
-        <div>
-          <h1 className="text-xl font-bold">教室機器人遙控器</h1>
-          <p className="text-xs text-slate-400">遠端即時推播至班級大電視</p>
-        </div>
-      </div>
-
-      <form
-        onSubmit={handleSend}
-        className="space-y-4 bg-slate-900 p-5 rounded-2xl border border-slate-800"
-      >
-        {/* 密碼設定 */}
-        <div>
-          <label className="text-xs text-slate-400 flex items-center gap-1 mb-1">
-            <Lock className="w-3.5 h-3.5" /> 遙控驗證密碼（自動記憶）
-          </label>
-          <input
-            type="password"
-            value={pin}
-            onChange={(e) => setPin(e.target.value)}
-            placeholder="輸入 Firebase 設定的密碼"
-            className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-white focus:border-sky-400 outline-none"
-          />
-        </div>
-
-        {/* 提醒內容 */}
-        <div>
-          <label className="text-xs text-slate-400 mb-1 block">
-            要讓機器人喊什麼？
-          </label>
-          <textarea
-            rows={3}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            placeholder="例如：請小老師把考卷收齊..."
-            className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-white text-base focus:border-sky-400 outline-none"
-          />
-        </div>
-
-        {/* 快捷按鈕 */}
-        <div>
-          <span className="text-xs text-slate-400 block mb-2">
-            一鍵帶入常用語：
-          </span>
-          <div className="flex flex-wrap gap-2">
-            {quickTemplates.map((tpl, i) => (
-              <button
-                type="button"
-                key={i}
-                onClick={() => setText(tpl)}
-                className="text-xs bg-slate-800 hover:bg-slate-700 text-slate-200 px-3 py-1.5 rounded-lg border border-slate-700 text-left"
-              >
-                {tpl.slice(0, 12)}...
-              </button>
-            ))}
+    <div className="min-h-screen bg-slate-950 text-white p-5 max-w-md mx-auto pb-16">
+      {/* 頂部標題與切換回電視端按鈕 */}
+      <div className="flex items-center justify-between mb-5 pt-2">
+        <div className="flex items-center gap-3">
+          <div className="p-2.5 bg-sky-500/20 rounded-2xl border border-sky-500/40">
+            <Bot className="w-7 h-7 text-sky-400" />
+          </div>
+          <div>
+            <h1 className="text-lg font-bold">教室機器人遙控器</h1>
+            <p className="text-xs text-slate-400">iPhone 遠端控制中心</p>
           </div>
         </div>
-
-        {/* 停留秒數 */}
-        <div className="flex items-center justify-between pt-2">
-          <span className="text-sm text-slate-300">視窗停留秒數</span>
-          <select
-            value={duration}
-            onChange={(e) => setDuration(e.target.value)}
-            className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-1.5 text-white"
-          >
-            <option value={15}>15 秒</option>
-            <option value={30}>30 秒</option>
-            <option value={60}>60 秒</option>
-          </select>
-        </div>
-
         <button
-          type="submit"
-          disabled={sending}
-          className="w-full bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold py-3.5 rounded-xl flex items-center justify-center gap-2 text-lg shadow-lg active:scale-95 transition"
+          onClick={onSwitchToTv}
+          className="text-xs flex items-center gap-1 bg-slate-900 border border-slate-700 px-3 py-2 rounded-xl text-slate-300"
         >
-          <Send className="w-5 h-5" />{' '}
-          {sending ? '傳送中...' : '立即呼叫機器人廣播'}
+          <Tv className="w-3.5 h-3.5" /> 看板畫面
         </button>
-      </form>
-
-      {/* 最近發送紀錄 */}
-      <div className="mt-6">
-        <h3 className="text-sm font-semibold text-slate-400 mb-3">
-          最近發送紀錄
-        </h3>
-        <div className="space-y-2">
-          {history.map((item) => (
-            <div
-              key={item.id}
-              className="bg-slate-900/60 border border-slate-800 p-3 rounded-xl flex justify-between items-center text-sm"
-            >
-              <div>
-                <p className="text-slate-200">{item.text}</p>
-                <span className="text-xs text-slate-500">
-                  {new Date(item.createdAt).toLocaleTimeString('zh-TW', {
-                    hour: '2-digit',
-                    minute: '2-digit',
-                  })}
-                </span>
-              </div>
-              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 ml-2" />
-            </div>
-          ))}
-        </div>
       </div>
+
+      {/* 共用 PIN 碼輸入框 */}
+      <div className="bg-slate-900 p-4 rounded-2xl border border-slate-800 mb-4">
+        <label className="text-xs text-slate-400 flex items-center gap-1 mb-1.5">
+          <Lock className="w-3.5 h-3.5 text-amber-400" /> 遙控驗證密碼（設定一次自動記憶）
+        </label>
+        <input
+          type="password"
+          inputMode="numeric"
+          value={pin}
+          onChange={(e) => setPin(e.target.value)}
+          placeholder="請輸入密碼（預設 8888）"
+          className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-base text-white focus:border-sky-400 outline-none"
+        />
+      </div>
+
+      {/* 功能分頁切換 */}
+      <div className="grid grid-cols-2 gap-2 bg-slate-900 p-1.5 rounded-2xl border border-slate-800 mb-5">
+        <button
+          type="button"
+          onClick={() => setTab('instant')}
+          className={`py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-1.5 transition ${
+            tab === 'instant'
+              ? 'bg-sky-500 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-white'
+          }`}
+        >
+          <Send className="w-4 h-4" /> 即時喊話廣播
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab('schedule')}
+          className={`py-2.5 rounded-xl font-bold text-sm flex items-center justify-center gap-1.5 transition ${
+            tab === 'schedule'
+              ? 'bg-amber-400 text-slate-950 shadow'
+              : 'text-slate-400 hover:text-white'
+          }`}
+        >
+          <Clock className="w-4 h-4" /> 每日定時排程
+        </button>
+      </div>
+
+      {/* 分頁一：即時喊話廣播 */}
+      {tab === 'instant' && (
+        <>
+          <form
+            onSubmit={handleSendInstant}
+            className="space-y-4 bg-slate-900 p-5 rounded-2xl border border-slate-800"
+          >
+            <div>
+              <label className="text-xs text-slate-400 mb-1.5 block">
+                要讓機器人現在喊什麼？
+              </label>
+              <textarea
+                rows={3}
+                value={text}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="點此輸入文字，例如：請小老師把考卷收齊..."
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-base text-white focus:border-sky-400 outline-none"
+              />
+            </div>
+
+            <div>
+              <span className="text-xs text-slate-400 block mb-2">一鍵帶入常用語：</span>
+              <div className="flex flex-wrap gap-2">
+                {quickTemplates.map((tpl, i) => (
+                  <button
+                    type="button"
+                    key={i}
+                    onClick={() => setText(tpl)}
+                    className="text-xs bg-slate-800 active:bg-slate-700 text-slate-200 px-3 py-2 rounded-lg border border-slate-700 text-left"
+                  >
+                    {tpl.slice(0, 13)}...
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between pt-1">
+              <span className="text-sm text-slate-300">視窗停留秒數</span>
+              <select
+                value={duration}
+                onChange={(e) => setDuration(e.target.value)}
+                className="bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-base text-white"
+              >
+                <option value={15}>15 秒</option>
+                <option value={30}>30 秒</option>
+                <option value={60}>60 秒</option>
+              </select>
+            </div>
+
+            <button
+              type="submit"
+              disabled={sending}
+              className="w-full bg-sky-500 active:bg-sky-400 text-slate-950 font-bold py-3.5 rounded-xl flex items-center justify-center gap-2 text-base shadow-lg transition"
+            >
+              <Send className="w-5 h-5" /> {sending ? '傳送中...' : '立即呼叫機器人廣播'}
+            </button>
+          </form>
+
+          {/* 最近發送紀錄 */}
+          <div className="mt-6">
+            <h3 className="text-sm font-semibold text-slate-400 mb-3">最近廣播紀錄</h3>
+            <div className="space-y-2">
+              {history.map((item) => (
+                <div
+                  key={item.id}
+                  className="bg-slate-900/60 border border-slate-800 p-3.5 rounded-xl flex justify-between items-center text-sm"
+                >
+                  <div>
+                    <p className="text-slate-200">{item.text}</p>
+                    <span className="text-xs text-slate-500">
+                      {new Date(item.createdAt).toLocaleTimeString('zh-TW', {
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })}
+                    </span>
+                  </div>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0 ml-2" />
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* 分頁二：每日定時排程管理 */}
+      {tab === 'schedule' && (
+        <>
+          <form
+            onSubmit={handleAddSchedule}
+            className="space-y-4 bg-slate-900 p-5 rounded-2xl border border-slate-800"
+          >
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="text-xs text-slate-400 mb-1.5 block">每天觸發時間</label>
+                <input
+                  type="time"
+                  value={schedTime}
+                  onChange={(e) => setSchedTime(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-base text-white focus:border-amber-400 outline-none"
+                />
+              </div>
+              <div>
+                <label className="text-xs text-slate-400 mb-1.5 block">視窗停留秒數</label>
+                <select
+                  value={schedDuration}
+                  onChange={(e) => setSchedDuration(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-xl px-3 py-2.5 text-base text-white"
+                >
+                  <option value={15}>15 秒</option>
+                  <option value={30}>30 秒</option>
+                  <option value={60}>60 秒</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-xs text-slate-400 mb-1.5 block">定時提醒內容</label>
+              <textarea
+                rows={2}
+                value={schedText}
+                onChange={(e) => setSchedText(e.target.value)}
+                placeholder="例如：午休時間到了，請大家趴下休息！"
+                className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-base text-white focus:border-amber-400 outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={savingSched}
+              className="w-full bg-amber-400 active:bg-amber-300 text-slate-950 font-bold py-3.5 rounded-xl flex items-center justify-center gap-2 text-base shadow-lg transition"
+            >
+              <Plus className="w-5 h-5" /> {savingSched ? '儲存中...' : '新增每日固定排程'}
+            </button>
+          </form>
+
+          {/* 已設定的每日排程列表 */}
+          <div className="mt-6">
+            <h3 className="text-sm font-semibold text-slate-400 mb-3">
+              目前已設定的排程（共 {schedules.length} 筆）
+            </h3>
+            <div className="space-y-2.5">
+              {schedules.map((item) => (
+                <div
+                  key={item.id}
+                  className="bg-slate-900 border border-slate-800 p-4 rounded-xl flex justify-between items-center gap-3"
+                >
+                  <div>
+                    <div className="text-amber-400 font-mono font-bold text-lg">{item.time}</div>
+                    <p className="text-slate-200 text-sm mt-0.5">{item.text}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteSchedule(item.id)}
+                    className="p-2.5 text-rose-400 hover:bg-rose-950/50 rounded-xl border border-rose-900/50 shrink-0"
+                    title="刪除此排程"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }
