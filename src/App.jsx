@@ -332,7 +332,7 @@ function AdminRemote({ onSwitchToTv }) {
   // 新增每日定時排程
   const handleAddSchedule = async (e) => {
     e.preventDefault();
-    if (!pin.trim()) return alert('請先輸入遙控驗證密碼（預設 8888）！');
+    if (!pin.trim()) return alert('請先輸入遙控驗證密碼！');
     if (!schedTime || !schedText.trim()) return alert('請選擇時間並輸入提醒內容！');
 
     setSavingSched(true);
@@ -400,7 +400,7 @@ function AdminRemote({ onSwitchToTv }) {
           inputMode="numeric"
           value={pin}
           onChange={(e) => setPin(e.target.value)}
-          placeholder="請輸入密碼（預設 8888）"
+          placeholder="請輸入密碼"
           className="w-full bg-slate-950 border border-slate-700 rounded-xl px-4 py-2.5 text-base text-white focus:border-sky-400 outline-none"
         />
       </div>
