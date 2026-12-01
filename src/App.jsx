@@ -19,38 +19,50 @@ import {
   CheckCircle2,
   Plus,
   RotateCcw,
-  Eraser
+  Eraser,
+  CalendarClock,
+  Zap
 } from 'lucide-react';
 
 // 預設常用廣播指令
 const QUICK_TEMPLATES = [
   { label: '請班長到學務處', text: '請班長到學務處。' },
-  { label: '請 ___ 到學務處', text: '請  到學務處。', cursorOffset: 2 }, // 自動將游標停在空格中間
+  { label: '請 ___ 到學務處', text: '請  到學務處。', cursorOffset: 2 },
   { label: '安靜自修維持秩序', text: '請安靜自修，幹部維持秩序。' },
   { label: '準備下堂課物品', text: '將下堂課的上課物品準備好，安靜等老師。' },
   { label: '開始做掃地工作', text: '開始做掃地工作。' }
 ];
+
+// 取得預設預約時間（目前時間 + 10 分鐘，格式 HH:mm）
+function getDefaultDelayTime() {
+  const d = new Date(Date.now() + 10 * 60 * 1000);
+  return d.toTimeString().slice(0, 5);
+}
 
 export default function App() {
   const [tab, setTab] = useState('instant'); // 'instant' | 'schedule'
   const [pin, setPin] = useState(() => localStorage.getItem('robot_pin') || '');
   const [nowTime, setNowTime] = useState(() => new Date().toTimeString().slice(0, 5));
 
-  // 即時廣播狀態
+  // 廣播模式：'now' (立即) | 'delay' (預約今日指定時間)
+  const [sendMode, setSendMode] = useState('now');
+  const [delayTime, setDelayTime] = useState(getDefaultDelayTime);
+
+  // 廣播與歷史狀態
   const [text, setText] = useState('');
   const [duration, setDuration] = useState(30);
   const [sending, setSending] = useState(false);
-  const [history, setHistory] = useState([]);
+  const [reminders, setReminders] = useState([]);
   const textareaRef = useRef(null);
 
-  // 每日排程狀態
+  // 每日固定排程狀態
   const [schedTime, setSchedTime] = useState('07:50');
   const [schedText, setSchedText] = useState('');
   const [schedDuration, setSchedDuration] = useState(30);
   const [schedules, setSchedules] = useState([]);
   const [savingSched, setSavingSched] = useState(false);
 
-  // 迷你時鐘（每 10 秒更新一次即可，不佔畫面空間）
+  // 迷你時鐘
   useEffect(() => {
     const timer = setInterval(() => {
       setNowTime(new Date().toTimeString().slice(0, 5));
@@ -58,11 +70,11 @@ export default function App() {
     return () => clearInterval(timer);
   }, []);
 
-  // 監聽最近 5 筆廣播紀錄
+  // 監聽最近 15 筆廣播紀錄（包含待執行的預約單與已播報歷史）
   useEffect(() => {
-    const q = query(collection(db, 'reminders'), orderBy('createdAt', 'desc'), limit(5));
+    const q = query(collection(db, 'reminders'), orderBy('createdAt', 'desc'), limit(15));
     return onSnapshot(q, (snap) => {
-      setHistory(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      setReminders(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
     });
   }, []);
 
@@ -74,7 +86,15 @@ export default function App() {
     });
   }, []);
 
-  // 點擊預設常用語（支援自動定位游標到空格處）
+  // 區分「待執行的預約廣播」與「已發送的歷史紀錄」
+  const pendingDelayed = reminders
+    .filter((r) => r.type === 'delayed' && !r.executed)
+    .sort((a, b) => a.triggerAt - b.triggerAt);
+
+  const pastHistory = reminders
+    .filter((r) => r.type !== 'delayed' || r.executed)
+    .slice(0, 5);
+
   const handleSelectTemplate = (tpl) => {
     setText(tpl.text);
     if (textareaRef.current) {
@@ -87,33 +107,74 @@ export default function App() {
     }
   };
 
-  // 發送即時廣播
-  const handleSendInstant = async (e) => {
+  // 送出廣播（支援「立即」與「今日指定時間預約」）
+  const handleSendBroadcast = async (e) => {
     e.preventDefault();
     if (!pin.trim()) return alert('請先輸入驗證密碼（預設 8888）！');
     if (!text.trim()) return alert('請輸入要廣播的內容！');
+
+    let payload = {
+      text: text.trim(),
+      duration: Number(duration),
+      pin: pin.trim(),
+      createdAt: Date.now()
+    };
+
+    if (sendMode === 'delay') {
+      if (!delayTime) return alert('請選擇預約廣播的時間！');
+      const [hh, mm] = delayTime.split(':').map(Number);
+      const targetDate = new Date();
+      targetDate.setHours(hh, mm, 0, 0);
+
+      if (targetDate.getTime() <= Date.now()) {
+        return alert(`預約時間（${delayTime}）已經過了，請選擇未來的時間！`);
+      }
+
+      payload = {
+        ...payload,
+        type: 'delayed',
+        triggerTimeStr: delayTime,
+        triggerAt: targetDate.getTime(),
+        executed: false
+      };
+    } else {
+      payload = {
+        ...payload,
+        type: 'instant',
+        executed: true
+      };
+    }
 
     setSending(true);
     localStorage.setItem('robot_pin', pin.trim());
 
     try {
-      await addDoc(collection(db, 'reminders'), {
-        text: text.trim(),
-        duration: Number(duration),
-        pin: pin.trim(),
-        createdAt: Date.now()
-      });
+      await addDoc(collection(db, 'reminders'), payload);
       setText('');
-      if (navigator.vibrate) navigator.vibrate(50); // 手機微震動回饋
+      if (navigator.vibrate) navigator.vibrate(50);
+      if (sendMode === 'delay') {
+        alert(`已預約今日 ${delayTime} 自動廣播！現在可以放心關閉手機網頁，時間到教室會自動執行。`);
+      }
     } catch (err) {
       console.error(err);
-      alert('發送失敗！請確認密碼是否正確（預設 8888）。');
+      alert('傳送失敗！請確認密碼是否正確（預設 8888）。');
     } finally {
       setSending(false);
     }
   };
 
-  // 新增每日定時排程
+  // 取消尚未執行的預約廣播
+  const handleCancelDelayed = async (id) => {
+    if (!pin.trim()) return alert('請先在上方輸入驗證密碼才能取消！');
+    if (!window.confirm('確定要取消這筆預約廣播嗎？')) return;
+    try {
+      await deleteDoc(doc(db, 'reminders', id));
+    } catch (err) {
+      alert('取消失敗，請確認密碼！');
+    }
+  };
+
+  // 新增每日固定排程
   const handleAddSchedule = async (e) => {
     e.preventDefault();
     if (!pin.trim()) return alert('請先輸入驗證密碼（預設 8888）！');
@@ -140,22 +201,20 @@ export default function App() {
     }
   };
 
-  // 刪除排程
+  // 刪除每日固定排程
   const handleDeleteSchedule = async (id) => {
     if (!pin.trim()) return alert('請先輸入驗證密碼才能刪除！');
     if (!window.confirm('確定要刪除這筆每日排程嗎？')) return;
-
     try {
       await deleteDoc(doc(db, 'schedules', id));
     } catch (err) {
-      console.error(err);
       alert('刪除失敗，請確認密碼！');
     }
   };
 
   return (
     <div className="min-h-screen bg-slate-950 text-white px-4 py-3 max-w-md mx-auto pb-16 select-none">
-      {/* 精簡頂部列：標題 + 迷你時間 + PIN 碼 */}
+      {/* 精簡頂部列 */}
       <div className="flex items-center justify-between gap-2 mb-3 bg-slate-900/90 px-3.5 py-2.5 rounded-2xl border border-slate-800">
         <div className="flex items-center gap-2">
           <div className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -166,7 +225,6 @@ export default function App() {
           </span>
         </div>
 
-        {/* 精簡 PIN 碼輸入 */}
         <div className="flex items-center gap-1.5 bg-slate-950 border border-slate-700/80 rounded-xl px-2.5 py-1 w-28">
           <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <input
@@ -180,7 +238,7 @@ export default function App() {
         </div>
       </div>
 
-      {/* 功能分頁切換 */}
+      {/* 主分頁切換 */}
       <div className="grid grid-cols-2 gap-1.5 bg-slate-900 p-1 rounded-2xl border border-slate-800 mb-4">
         <button
           type="button"
@@ -191,7 +249,7 @@ export default function App() {
               : 'text-slate-400 active:text-white'
           }`}
         >
-          <Send className="w-4 h-4" /> 即時喊話廣播
+          <Send className="w-4 h-4" /> 單次廣播 / 預約
         </button>
         <button
           type="button"
@@ -202,17 +260,17 @@ export default function App() {
               : 'text-slate-400 active:text-white'
           }`}
         >
-          <Clock className="w-4 h-4" /> 每日定時排程 ({schedules.length})
+          <Clock className="w-4 h-4" /> 每日固定排程 ({schedules.length})
         </button>
       </div>
 
       {/* ========================================== */}
-      {/* 分頁 1：即時喊話廣播                       */}
+      {/* 分頁 1：單次廣播（支援立即 & 預約今日指定時間） */}
       {/* ========================================== */}
       {tab === 'instant' && (
         <div className="space-y-4">
           <form
-            onSubmit={handleSendInstant}
+            onSubmit={handleSendBroadcast}
             className="space-y-3.5 bg-slate-900 p-4 rounded-2xl border border-slate-800"
           >
             {/* 常用廣播快捷鍵 */}
@@ -259,7 +317,50 @@ export default function App() {
               />
             </div>
 
-            {/* 停留秒數 + 發送按鈕 */}
+            {/* ★ 選擇「立即廣播」或「預約今日指定時間（單次）」 */}
+            <div className="bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-2.5">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSendMode('now')}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
+                    sendMode === 'now'
+                      ? 'bg-sky-500/20 border-sky-400 text-sky-300'
+                      : 'bg-slate-900 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <Zap className="w-3.5 h-3.5" /> 立即發送
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSendMode('delay');
+                    setDelayTime(getDefaultDelayTime());
+                  }}
+                  className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
+                    sendMode === 'delay'
+                      ? 'bg-purple-500/20 border-purple-400 text-purple-300'
+                      : 'bg-slate-900 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <CalendarClock className="w-3.5 h-3.5" /> 預約今日時間
+                </button>
+              </div>
+
+              {sendMode === 'delay' && (
+                <div className="flex items-center justify-between gap-2 pt-1">
+                  <span className="text-xs text-purple-300">今日指定幾點幾分執行：</span>
+                  <input
+                    type="time"
+                    value={delayTime}
+                    onChange={(e) => setDelayTime(e.target.value)}
+                    className="bg-slate-900 border border-purple-500/50 rounded-lg px-3 py-1.5 text-base font-mono text-white outline-none"
+                  />
+                </div>
+              )}
+            </div>
+
+            {/* 停留秒數 + 送出按鈕 */}
             <div className="flex items-center gap-2.5 pt-1">
               <select
                 value={duration}
@@ -274,21 +375,71 @@ export default function App() {
               <button
                 type="submit"
                 disabled={sending}
-                className="flex-1 bg-sky-500 active:bg-sky-400 disabled:opacity-50 text-slate-950 font-bold py-3.5 rounded-xl flex items-center justify-center gap-2 text-base shadow-lg transition"
+                className={`flex-1 font-bold py-3.5 rounded-xl flex items-center justify-center gap-2 text-base shadow-lg transition disabled:opacity-50 ${
+                  sendMode === 'delay'
+                    ? 'bg-purple-500 active:bg-purple-400 text-white'
+                    : 'bg-sky-500 active:bg-sky-400 text-slate-950'
+                }`}
               >
-                <Send className="w-5 h-5" />
-                {sending ? '傳送中...' : '立即廣播'}
+                {sendMode === 'delay' ? (
+                  <>
+                    <CalendarClock className="w-5 h-5" />
+                    {sending ? '預約中...' : `預約 ${delayTime} 廣播`}
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-5 h-5" />
+                    {sending ? '傳送中...' : '立即廣播'}
+                  </>
+                )}
               </button>
             </div>
           </form>
 
-          {/* 最近發送紀錄（點擊可快速重發） */}
+          {/* ★ 待執行的單次預約清單 */}
+          {pendingDelayed.length > 0 && (
+            <div className="bg-purple-950/20 border border-purple-500/30 p-3.5 rounded-2xl">
+              <h3 className="text-xs font-bold text-purple-300 mb-2 flex items-center gap-1.5">
+                <CalendarClock className="w-4 h-4" /> 待執行預約（可關閉網頁，時間到自動喊）
+              </h3>
+              <div className="space-y-2">
+                {pendingDelayed.map((item) => (
+                  <div
+                    key={item.id}
+                    className="bg-slate-900/90 border border-purple-500/30 px-3.5 py-2.5 rounded-xl flex justify-between items-center gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="text-purple-400 font-mono font-bold text-base">
+                          {item.triggerTimeStr}
+                        </span>
+                        <span className="text-[11px] bg-purple-500/20 text-purple-300 px-2 py-0.5 rounded">
+                          單次預約
+                        </span>
+                      </div>
+                      <p className="text-slate-200 text-sm mt-0.5 truncate">{item.text}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCancelDelayed(item.id)}
+                      className="p-2 text-rose-400 active:bg-rose-950/60 rounded-lg border border-rose-900/40 shrink-0"
+                      title="取消預約"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {/* 最近廣播歷史紀錄 */}
           <div>
             <h3 className="text-xs font-semibold text-slate-400 mb-2 px-1">
-              最近廣播（點擊右側圖示可再次發送）
+              最近已執行廣播（點擊右側圖示可再次帶入）
             </h3>
             <div className="space-y-2">
-              {history.map((item) => (
+              {pastHistory.map((item) => (
                 <div
                   key={item.id}
                   className="bg-slate-900/70 border border-slate-800/90 px-3.5 py-2.5 rounded-xl flex justify-between items-center gap-3"
@@ -297,10 +448,12 @@ export default function App() {
                     <p className="text-slate-200 text-sm truncate">{item.text}</p>
                     <span className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
                       <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-                      {new Date(item.createdAt).toLocaleTimeString('zh-TW', {
-                        hour: '2-digit',
-                        minute: '2-digit'
-                      })}
+                      {item.type === 'delayed' ? `預約 ${item.triggerTimeStr} 已執行` : (
+                        new Date(item.createdAt).toLocaleTimeString('zh-TW', {
+                          hour: '2-digit',
+                          minute: '2-digit'
+                        })
+                      )}
                     </span>
                   </div>
                   <button
@@ -319,7 +472,7 @@ export default function App() {
       )}
 
       {/* ========================================== */}
-      {/* 分頁 2：每日定時排程管理                   */}
+      {/* 分頁 2：每日固定排程管理                   */}
       {/* ========================================== */}
       {tab === 'schedule' && (
         <div className="space-y-4">
@@ -329,7 +482,7 @@ export default function App() {
           >
             <div className="grid grid-cols-2 gap-2.5">
               <div>
-                <label className="text-xs text-slate-400 mb-1 block">觸發時間</label>
+                <label className="text-xs text-slate-400 mb-1 block">每天固定時間</label>
                 <input
                   type="time"
                   value={schedTime}
@@ -352,7 +505,7 @@ export default function App() {
             </div>
 
             <div>
-              <label className="text-xs text-slate-400 mb-1 block">排程提醒內容</label>
+              <label className="text-xs text-slate-400 mb-1 block">每日固定提醒內容</label>
               <textarea
                 rows={2}
                 value={schedText}
@@ -360,7 +513,6 @@ export default function App() {
                 placeholder="例如：開始做掃地工作。"
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-base text-white focus:border-amber-400 outline-none"
               />
-              {/* 排程也可快速點選常用語 */}
               <div className="flex flex-wrap gap-1.5 mt-2">
                 {QUICK_TEMPLATES.filter((t) => !t.cursorOffset).map((tpl, i) => (
                   <button
@@ -380,18 +532,17 @@ export default function App() {
               disabled={savingSched}
               className="w-full bg-amber-400 active:bg-amber-300 text-slate-950 font-bold py-3.5 rounded-xl flex items-center justify-center gap-2 text-base shadow-lg transition"
             >
-              <Plus className="w-5 h-5" /> {savingSched ? '儲存中...' : '新增每日排程'}
+              <Plus className="w-5 h-5" /> {savingSched ? '儲存中...' : '新增每日固定排程'}
             </button>
           </form>
 
-          {/* 已設定的排程清單 */}
           <div>
             <h3 className="text-xs font-semibold text-slate-400 mb-2 px-1">
-              教室儀表板每日自動執行清單
+              教室儀表板每日重複執行清單
             </h3>
             {schedules.length === 0 ? (
               <div className="text-center text-slate-500 text-sm py-8 bg-slate-900/40 rounded-2xl border border-dashed border-slate-800">
-                目前尚無定時排程
+                目前尚無每日固定排程
               </div>
             ) : (
               <div className="space-y-2">
