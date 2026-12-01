@@ -42,7 +42,7 @@ function getDefaultDelayTime() {
 export default function App() {
   const [tab, setTab] = useState('instant'); // 'instant' | 'schedule'
   const [pin, setPin] = useState(() => localStorage.getItem('robot_pin') || '');
-  const [nowTime, setNowTime] = useState(() => new Date().toTimeString().slice(0, 5));
+  const [nowMs, setNowMs] = useState(() => Date.now());
 
   // 廣播模式：'now' (立即) | 'delay' (預約今日指定時間)
   const [sendMode, setSendMode] = useState('now');
@@ -62,15 +62,15 @@ export default function App() {
   const [schedules, setSchedules] = useState([]);
   const [savingSched, setSavingSched] = useState(false);
 
-  // 迷你時鐘
+  // 每 5 秒刷新目前時間，讓到點的預約單自動移入歷史區
   useEffect(() => {
     const timer = setInterval(() => {
-      setNowTime(new Date().toTimeString().slice(0, 5));
-    }, 10000);
+      setNowMs(Date.now());
+    }, 5000);
     return () => clearInterval(timer);
   }, []);
 
-  // 監聽最近 15 筆廣播紀錄（包含待執行的預約單與已播報歷史）
+  // 監聽最近 15 筆廣播紀錄
   useEffect(() => {
     const q = query(collection(db, 'reminders'), orderBy('createdAt', 'desc'), limit(15));
     return onSnapshot(q, (snap) => {
@@ -86,13 +86,13 @@ export default function App() {
     });
   }, []);
 
-  // 區分「待執行的預約廣播」與「已發送的歷史紀錄」
+  // 區分「待執行的預約廣播（時間還沒到）」與「已發送／已到點的歷史紀錄」
   const pendingDelayed = reminders
-    .filter((r) => r.type === 'delayed' && !r.executed)
+    .filter((r) => r.type === 'delayed' && r.triggerAt > nowMs)
     .sort((a, b) => a.triggerAt - b.triggerAt);
 
   const pastHistory = reminders
-    .filter((r) => r.type !== 'delayed' || r.executed)
+    .filter((r) => r.type !== 'delayed' || r.triggerAt <= nowMs)
     .slice(0, 5);
 
   const handleSelectTemplate = (tpl) => {
@@ -134,14 +134,12 @@ export default function App() {
         ...payload,
         type: 'delayed',
         triggerTimeStr: delayTime,
-        triggerAt: targetDate.getTime(),
-        executed: false
+        triggerAt: targetDate.getTime()
       };
     } else {
       payload = {
         ...payload,
-        type: 'instant',
-        executed: true
+        type: 'instant'
       };
     }
 
@@ -212,6 +210,8 @@ export default function App() {
     }
   };
 
+  const nowTimeStr = new Date(nowMs).toTimeString().slice(0, 5);
+
   return (
     <div className="min-h-screen bg-slate-950 text-white px-4 py-3 max-w-md mx-auto pb-16 select-none">
       {/* 精簡頂部列 */}
@@ -221,7 +221,7 @@ export default function App() {
           <Bot className="w-5 h-5 text-sky-400" />
           <span className="font-bold text-base tracking-wide">302 廣播遙控</span>
           <span className="text-xs font-mono text-slate-400 bg-slate-950 px-2 py-0.5 rounded-md border border-slate-800">
-            {nowTime}
+            {nowTimeStr}
           </span>
         </div>
 
@@ -317,7 +317,7 @@ export default function App() {
               />
             </div>
 
-            {/* ★ 選擇「立即廣播」或「預約今日指定時間（單次）」 */}
+            {/* 選擇「立即廣播」或「預約今日指定時間（單次）」 */}
             <div className="bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-2.5">
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -396,7 +396,7 @@ export default function App() {
             </div>
           </form>
 
-          {/* ★ 待執行的單次預約清單 */}
+          {/* 待執行的單次預約清單 */}
           {pendingDelayed.length > 0 && (
             <div className="bg-purple-950/20 border border-purple-500/30 p-3.5 rounded-2xl">
               <h3 className="text-xs font-bold text-purple-300 mb-2 flex items-center gap-1.5">
@@ -448,7 +448,7 @@ export default function App() {
                     <p className="text-slate-200 text-sm truncate">{item.text}</p>
                     <span className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
                       <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-                      {item.type === 'delayed' ? `預約 ${item.triggerTimeStr} 已執行` : (
+                      {item.type === 'delayed' ? `預約 ${item.triggerTimeStr} 已到點` : (
                         new Date(item.createdAt).toLocaleTimeString('zh-TW', {
                           hour: '2-digit',
                           minute: '2-digit'
@@ -472,7 +472,7 @@ export default function App() {
       )}
 
       {/* ========================================== */}
-      {/* 分頁 2：每日固定排程管理                   */}
+      {/* 分頁 2：每日定時排程管理                   */}
       {/* ========================================== */}
       {tab === 'schedule' && (
         <div className="space-y-4">
