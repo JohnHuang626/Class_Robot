@@ -8,7 +8,8 @@ import {
   orderBy,
   limit,
   deleteDoc,
-  doc
+  doc,
+  setDoc
 } from 'firebase/firestore';
 import {
   Bot,
@@ -21,19 +22,23 @@ import {
   RotateCcw,
   Eraser,
   CalendarClock,
-  Zap
+  Zap,
+  Pencil,
+  Check,
+  X,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 
-// 預設常用廣播指令
-const QUICK_TEMPLATES = [
-  { label: '請班長到學務處', text: '請班長到學務處。' },
-  { label: '請 ___ 到學務處', text: '請  到學務處。', cursorOffset: 2 },
-  { label: '安靜自修維持秩序', text: '請安靜自修，幹部維持秩序。' },
-  { label: '準備下堂課物品', text: '將下堂課的上課物品準備好，安靜等老師。' },
-  { label: '開始做掃地工作', text: '開始做掃地工作。' }
+// 初始預設常用廣播指令（雲端尚未儲存過自訂清單時顯示）
+const DEFAULT_TEMPLATES = [
+  { id: 'tpl-1', label: '請班長到學務處', text: '請班長到學務處。' },
+  { id: 'tpl-2', label: '請 ___ 到學務處', text: '請  到學務處。', cursorOffset: 2 },
+  { id: 'tpl-3', label: '安靜自修維持秩序', text: '請安靜自修，幹部維持秩序。' },
+  { id: 'tpl-4', label: '準備下堂課物品', text: '將下堂課的上課物品準備好，安靜等老師。' },
+  { id: 'tpl-5', label: '開始做掃地工作', text: '開始做掃地工作。' }
 ];
 
-// 取得預設預約時間（目前時間 + 10 分鐘，格式 HH:mm）
 function getDefaultDelayTime() {
   const d = new Date(Date.now() + 10 * 60 * 1000);
   return d.toTimeString().slice(0, 5);
@@ -43,6 +48,13 @@ export default function App() {
   const [tab, setTab] = useState('instant'); // 'instant' | 'schedule'
   const [pin, setPin] = useState(() => localStorage.getItem('robot_pin') || '');
   const [nowMs, setNowMs] = useState(() => Date.now());
+
+  // 常用廣播指令清單（從 Firebase 同步）
+  const [templates, setTemplates] = useState(DEFAULT_TEMPLATES);
+  const [isEditingTpl, setIsEditingTpl] = useState(false);
+  const [draftTemplates, setDraftTemplates] = useState([]);
+  const [newTplText, setNewTplText] = useState('');
+  const [savingTpl, setSavingTpl] = useState(false);
 
   // 廣播模式：'now' (立即) | 'delay' (預約今日指定時間)
   const [sendMode, setSendMode] = useState('now');
@@ -62,12 +74,24 @@ export default function App() {
   const [schedules, setSchedules] = useState([]);
   const [savingSched, setSavingSched] = useState(false);
 
-  // 每 5 秒刷新目前時間，讓到點的預約單自動移入歷史區
+  // 每 5 秒刷新目前時間
   useEffect(() => {
     const timer = setInterval(() => {
       setNowMs(Date.now());
     }, 5000);
     return () => clearInterval(timer);
+  }, []);
+
+  // 監聽 Firebase 雲端儲存的「常用廣播指令」
+  useEffect(() => {
+    const unsub = onSnapshot(doc(db, 'settings', 'quick_templates'), (docSnap) => {
+      if (docSnap.exists() && Array.isArray(docSnap.data().list)) {
+        setTemplates(docSnap.data().list);
+      } else {
+        setTemplates(DEFAULT_TEMPLATES);
+      }
+    });
+    return () => unsub();
   }, []);
 
   // 監聽最近 15 筆廣播紀錄
@@ -86,7 +110,6 @@ export default function App() {
     });
   }, []);
 
-  // 區分「待執行的預約廣播（時間還沒到）」與「已發送／已到點的歷史紀錄」
   const pendingDelayed = reminders
     .filter((r) => r.type === 'delayed' && r.triggerAt > nowMs)
     .sort((a, b) => a.triggerAt - b.triggerAt);
@@ -95,11 +118,18 @@ export default function App() {
     .filter((r) => r.type !== 'delayed' || r.triggerAt <= nowMs)
     .slice(0, 5);
 
+  // 點擊常用語帶入輸入框
   const handleSelectTemplate = (tpl) => {
     setText(tpl.text);
     if (textareaRef.current) {
       textareaRef.current.focus();
-      if (typeof tpl.cursorOffset === 'number') {
+      // 若文字中包含兩個連續空格，自動將游標停在空格中間方便填人名或座號
+      const doubleSpaceIdx = tpl.text.indexOf('  ');
+      if (doubleSpaceIdx !== -1) {
+        setTimeout(() => {
+          textareaRef.current.setSelectionRange(doubleSpaceIdx + 1, doubleSpaceIdx + 1);
+        }, 10);
+      } else if (typeof tpl.cursorOffset === 'number') {
         setTimeout(() => {
           textareaRef.current.setSelectionRange(tpl.cursorOffset, tpl.cursorOffset);
         }, 10);
@@ -107,7 +137,84 @@ export default function App() {
     }
   };
 
-  // 送出廣播（支援「立即」與「今日指定時間預約」）
+  // --- 常用廣播指令編輯功能 ---
+  const openTemplateEditor = () => {
+    setDraftTemplates(templates.map((t) => ({ ...t })));
+    setNewTplText('');
+    setIsEditingTpl(true);
+  };
+
+  const handleAddDraftTemplate = () => {
+    const trimmed = newTplText.trim();
+    if (!trimmed) return;
+    setDraftTemplates((prev) => [
+      ...prev,
+      {
+        id: 'tpl-' + Date.now(),
+        label: trimmed,
+        text: trimmed
+      }
+    ]);
+    setNewTplText('');
+  };
+
+  const handleUpdateDraftText = (id, val) => {
+    setDraftTemplates((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, label: val, text: val } : item
+      )
+    );
+  };
+
+  const handleDeleteDraftTemplate = (id) => {
+    setDraftTemplates((prev) => prev.filter((item) => item.id !== id));
+  };
+
+  const handleMoveDraftTemplate = (index, direction) => {
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= draftTemplates.length) return;
+    const copy = [...draftTemplates];
+    const [moved] = copy.splice(index, 1);
+    copy.splice(targetIdx, 0, moved);
+    setDraftTemplates(copy);
+  };
+
+  const handleSaveTemplates = async () => {
+    if (!pin.trim()) return alert('請先在右上角輸入驗證密碼（預設 8888）才能儲存常用語！');
+
+    const cleaned = draftTemplates
+      .map((item) => ({
+        id: item.id,
+        label: item.text.trim(),
+        text: item.text.trim()
+      }))
+      .filter((item) => item.text.length > 0);
+
+    setSavingTpl(true);
+    localStorage.setItem('robot_pin', pin.trim());
+
+    try {
+      await setDoc(doc(db, 'settings', 'quick_templates'), {
+        list: cleaned,
+        pin: pin.trim(),
+        updatedAt: Date.now()
+      });
+      setIsEditingTpl(false);
+      if (navigator.vibrate) navigator.vibrate(50);
+    } catch (err) {
+      console.error(err);
+      alert('儲存失敗！請確認密碼是否正確（預設 8888），或 Firebase settings 規則是否已發布。');
+    } finally {
+      setSavingTpl(false);
+    }
+  };
+
+  const handleResetDefaultTemplates = () => {
+    if (!window.confirm('確定要將清單恢復為系統最初的 5 筆預設指令嗎？（需按儲存才會生效）')) return;
+    setDraftTemplates(DEFAULT_TEMPLATES.map((t) => ({ ...t })));
+  };
+
+  // 送出廣播（立即 / 預約）
   const handleSendBroadcast = async (e) => {
     e.preventDefault();
     if (!pin.trim()) return alert('請先輸入驗證密碼（預設 8888）！');
@@ -161,7 +268,6 @@ export default function App() {
     }
   };
 
-  // 取消尚未執行的預約廣播
   const handleCancelDelayed = async (id) => {
     if (!pin.trim()) return alert('請先在上方輸入驗證密碼才能取消！');
     if (!window.confirm('確定要取消這筆預約廣播嗎？')) return;
@@ -172,7 +278,6 @@ export default function App() {
     }
   };
 
-  // 新增每日固定排程
   const handleAddSchedule = async (e) => {
     e.preventDefault();
     if (!pin.trim()) return alert('請先輸入驗證密碼（預設 8888）！');
@@ -199,7 +304,6 @@ export default function App() {
     }
   };
 
-  // 刪除每日固定排程
   const handleDeleteSchedule = async (id) => {
     if (!pin.trim()) return alert('請先輸入驗證密碼才能刪除！');
     if (!window.confirm('確定要刪除這筆每日排程嗎？')) return;
@@ -273,36 +377,154 @@ export default function App() {
             onSubmit={handleSendBroadcast}
             className="space-y-3.5 bg-slate-900 p-4 rounded-2xl border border-slate-800"
           >
-            {/* 常用廣播快捷鍵 */}
+            {/* 常用廣播快捷鍵區塊（支援手機直接編輯） */}
             <div>
               <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-medium text-slate-400">常用廣播（點擊帶入）：</span>
-                {text && (
-                  <button
-                    type="button"
-                    onClick={() => setText('')}
-                    className="text-xs text-slate-400 hover:text-rose-400 flex items-center gap-1"
-                  >
-                    <Eraser className="w-3 h-3" /> 清空
-                  </button>
+                <span className="text-xs font-medium text-slate-400">
+                  {isEditingTpl ? '編輯常用廣播清單：' : '常用廣播（點擊帶入）：'}
+                </span>
+
+                {!isEditingTpl ? (
+                  <div className="flex items-center gap-2">
+                    {text && (
+                      <button
+                        type="button"
+                        onClick={() => setText('')}
+                        className="text-xs text-slate-400 hover:text-rose-400 flex items-center gap-1 px-2 py-1 rounded-lg bg-slate-800/80"
+                      >
+                        <Eraser className="w-3 h-3" /> 清空
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={openTemplateEditor}
+                      className="text-xs text-sky-400 active:bg-sky-500/20 flex items-center gap-1 px-2.5 py-1 rounded-lg bg-sky-950/50 border border-sky-500/30 font-medium"
+                    >
+                      <Pencil className="w-3 h-3" /> 編輯常用語
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setIsEditingTpl(false)}
+                      className="text-xs text-slate-400 px-2.5 py-1 rounded-lg bg-slate-800 flex items-center gap-1"
+                    >
+                      <X className="w-3.5 h-3.5" /> 取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={savingTpl}
+                      onClick={handleSaveTemplates}
+                      className="text-xs text-slate-950 font-bold px-3 py-1 rounded-lg bg-emerald-400 active:bg-emerald-300 flex items-center gap-1"
+                    >
+                      <Check className="w-3.5 h-3.5" /> {savingTpl ? '儲存中' : '儲存'}
+                    </button>
+                  </div>
                 )}
               </div>
-              <div className="grid grid-cols-1 gap-2">
-                {QUICK_TEMPLATES.map((tpl, idx) => (
-                  <button
-                    type="button"
-                    key={idx}
-                    onClick={() => handleSelectTemplate(tpl)}
-                    className="w-full text-left text-sm bg-slate-800/90 active:bg-sky-500/20 active:border-sky-400 text-slate-100 px-3.5 py-2.5 rounded-xl border border-slate-700/80 transition flex items-center justify-between"
-                  >
-                    <span>
-                      <span className="text-sky-400 font-mono font-bold mr-2">{idx + 1}.</span>
-                      {tpl.label}
-                    </span>
-                    <span className="text-[11px] text-slate-400">帶入</span>
-                  </button>
-                ))}
-              </div>
+
+              {/* 一般檢視模式：顯示可點擊帶入的按鈕列表 */}
+              {!isEditingTpl ? (
+                <div className="grid grid-cols-1 gap-2">
+                  {templates.length === 0 ? (
+                    <div className="text-center text-xs text-slate-500 py-4 border border-dashed border-slate-800 rounded-xl">
+                      尚無常用指令，請點右上角「編輯常用語」新增
+                    </div>
+                  ) : (
+                    templates.map((tpl, idx) => (
+                      <button
+                        type="button"
+                        key={tpl.id || idx}
+                        onClick={() => handleSelectTemplate(tpl)}
+                        className="w-full text-left text-sm bg-slate-800/90 active:bg-sky-500/20 active:border-sky-400 text-slate-100 px-3.5 py-2.5 rounded-xl border border-slate-700/80 transition flex items-center justify-between gap-2"
+                      >
+                        <span className="truncate">
+                          <span className="text-sky-400 font-mono font-bold mr-2">{idx + 1}.</span>
+                          {tpl.label}
+                        </span>
+                        <span className="text-[11px] text-slate-400 shrink-0">帶入</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              ) : (
+                /* 編輯模式：可修改內容、調整順序、刪除、新增 */
+                <div className="bg-slate-950/90 p-3 rounded-xl border border-sky-500/40 space-y-2.5">
+                  <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
+                    {draftTemplates.map((item, idx) => (
+                      <div key={item.id} className="flex items-center gap-1.5">
+                        <div className="flex flex-col gap-0.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => handleMoveDraftTemplate(idx, -1)}
+                            disabled={idx === 0}
+                            className="p-1 text-slate-400 disabled:opacity-20 bg-slate-800 rounded"
+                          >
+                            <ArrowUp className="w-3 h-3" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleMoveDraftTemplate(idx, 1)}
+                            disabled={idx === draftTemplates.length - 1}
+                            className="p-1 text-slate-400 disabled:opacity-20 bg-slate-800 rounded"
+                          >
+                            <ArrowDown className="w-3 h-3" />
+                          </button>
+                        </div>
+                        <input
+                          type="text"
+                          value={item.text}
+                          onChange={(e) => handleUpdateDraftText(item.id, e.target.value)}
+                          className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-2.5 py-2 text-sm text-white focus:border-sky-400 outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDraftTemplate(item.id)}
+                          className="p-2 text-rose-400 bg-rose-950/40 border border-rose-900/50 rounded-lg shrink-0"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+
+                  {/* 新增一筆常用語 */}
+                  <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800">
+                    <input
+                      type="text"
+                      value={newTplText}
+                      onChange={(e) => setNewTplText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddDraftTemplate();
+                        }
+                      }}
+                      placeholder="輸入新的常用廣播句..."
+                      className="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:border-emerald-400 outline-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddDraftTemplate}
+                      className="px-3 py-2 bg-sky-500 text-slate-950 font-bold text-xs rounded-lg shrink-0 flex items-center gap-1"
+                    >
+                      <Plus className="w-4 h-4" /> 新增
+                    </button>
+                  </div>
+
+                  <div className="flex justify-between items-center pt-1 text-[11px] text-slate-400">
+                    <span>提示：輸入兩個空格（  ）可自動定位游標</span>
+                    <button
+                      type="button"
+                      onClick={handleResetDefaultTemplates}
+                      className="text-amber-400/90 underline"
+                    >
+                      恢復預設
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 訊息輸入框 */}
@@ -513,11 +735,12 @@ export default function App() {
                 placeholder="例如：開始做掃地工作。"
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-base text-white focus:border-amber-400 outline-none"
               />
+              {/* 同步顯示你自訂的常用廣播指令 */}
               <div className="flex flex-wrap gap-1.5 mt-2">
-                {QUICK_TEMPLATES.filter((t) => !t.cursorOffset).map((tpl, i) => (
+                {templates.map((tpl, i) => (
                   <button
                     type="button"
-                    key={i}
+                    key={tpl.id || i}
                     onClick={() => setSchedText(tpl.text)}
                     className="text-xs bg-slate-800 active:bg-slate-700 text-slate-300 px-2.5 py-1.5 rounded-lg border border-slate-700"
                   >
