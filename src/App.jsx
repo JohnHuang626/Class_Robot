@@ -58,10 +58,10 @@ export default function App() {
   const [newTplText, setNewTplText] = useState('');
   const [savingTpl, setSavingTpl] = useState(false);
 
-  // 廣播模式與聲音模式
+  // 廣播模式與聲音模式（預設為 false：無聲純文字彈窗）
   const [sendMode, setSendMode] = useState('now');
   const [delayTime, setDelayTime] = useState(getDefaultDelayTime);
-  const [withSound, setWithSound] = useState(true); // true = 有聲（文字+語音）, false = 無聲（純文字）
+  const [withSound, setWithSound] = useState(false);
 
   // 廣播與歷史狀態
   const [text, setText] = useState('');
@@ -70,11 +70,11 @@ export default function App() {
   const [reminders, setReminders] = useState([]);
   const textareaRef = useRef(null);
 
-  // 每日固定排程狀態
+  // 每日固定排程狀態（預設為 false：無聲純文字）
   const [schedTime, setSchedTime] = useState('07:50');
   const [schedText, setSchedText] = useState('');
   const [schedDuration, setSchedDuration] = useState(30);
-  const [schedWithSound, setSchedWithSound] = useState(true);
+  const [schedWithSound, setSchedWithSound] = useState(false);
   const [schedules, setSchedules] = useState([]);
   const [savingSched, setSavingSched] = useState(false);
 
