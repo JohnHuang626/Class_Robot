@@ -27,7 +27,9 @@ import {
   Check,
   X,
   ArrowUp,
-  ArrowDown
+  ArrowDown,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 
 // 初始預設常用廣播指令（雲端尚未儲存過自訂清單時顯示）
@@ -56,9 +58,10 @@ export default function App() {
   const [newTplText, setNewTplText] = useState('');
   const [savingTpl, setSavingTpl] = useState(false);
 
-  // 廣播模式：'now' (立即) | 'delay' (預約今日指定時間)
+  // 廣播模式與聲音模式
   const [sendMode, setSendMode] = useState('now');
   const [delayTime, setDelayTime] = useState(getDefaultDelayTime);
+  const [withSound, setWithSound] = useState(true); // true = 有聲（文字+語音）, false = 無聲（純文字）
 
   // 廣播與歷史狀態
   const [text, setText] = useState('');
@@ -71,6 +74,7 @@ export default function App() {
   const [schedTime, setSchedTime] = useState('07:50');
   const [schedText, setSchedText] = useState('');
   const [schedDuration, setSchedDuration] = useState(30);
+  const [schedWithSound, setSchedWithSound] = useState(true);
   const [schedules, setSchedules] = useState([]);
   const [savingSched, setSavingSched] = useState(false);
 
@@ -123,7 +127,6 @@ export default function App() {
     setText(tpl.text);
     if (textareaRef.current) {
       textareaRef.current.focus();
-      // 若文字中包含兩個連續空格，自動將游標停在空格中間方便填人名或座號
       const doubleSpaceIdx = tpl.text.indexOf('  ');
       if (doubleSpaceIdx !== -1) {
         setTimeout(() => {
@@ -214,7 +217,7 @@ export default function App() {
     setDraftTemplates(DEFAULT_TEMPLATES.map((t) => ({ ...t })));
   };
 
-  // 送出廣播（立即 / 預約）
+  // 送出廣播（含 withSound 聲音模式控制）
   const handleSendBroadcast = async (e) => {
     e.preventDefault();
     if (!pin.trim()) return alert('請先輸入驗證密碼（預設 8888）！');
@@ -223,6 +226,7 @@ export default function App() {
     let payload = {
       text: text.trim(),
       duration: Number(duration),
+      withSound: Boolean(withSound),
       pin: pin.trim(),
       createdAt: Date.now()
     };
@@ -258,7 +262,7 @@ export default function App() {
       setText('');
       if (navigator.vibrate) navigator.vibrate(50);
       if (sendMode === 'delay') {
-        alert(`已預約今日 ${delayTime} 自動廣播！現在可以放心關閉手機網頁，時間到教室會自動執行。`);
+        alert(`已預約今日 ${delayTime} ${withSound ? '有聲' : '無聲純文字'}廣播！現在可以放心關閉手機網頁，時間到教室會自動執行。`);
       }
     } catch (err) {
       console.error(err);
@@ -291,6 +295,7 @@ export default function App() {
         time: schedTime,
         text: schedText.trim(),
         duration: Number(schedDuration),
+        withSound: Boolean(schedWithSound),
         pin: pin.trim(),
         createdAt: Date.now()
       });
@@ -369,7 +374,7 @@ export default function App() {
       </div>
 
       {/* ========================================== */}
-      {/* 分頁 1：單次廣播（支援立即 & 預約今日指定時間） */}
+      {/* 分頁 1：單次廣播（支援立即 & 預約 & 有聲/無聲） */}
       {/* ========================================== */}
       {tab === 'instant' && (
         <div className="space-y-4">
@@ -377,7 +382,7 @@ export default function App() {
             onSubmit={handleSendBroadcast}
             className="space-y-3.5 bg-slate-900 p-4 rounded-2xl border border-slate-800"
           >
-            {/* 常用廣播快捷鍵區塊（支援手機直接編輯） */}
+            {/* 常用廣播快捷鍵區塊 */}
             <div>
               <div className="flex items-center justify-between mb-2">
                 <span className="text-xs font-medium text-slate-400">
@@ -424,7 +429,6 @@ export default function App() {
                 )}
               </div>
 
-              {/* 一般檢視模式：顯示可點擊帶入的按鈕列表 */}
               {!isEditingTpl ? (
                 <div className="grid grid-cols-1 gap-2">
                   {templates.length === 0 ? (
@@ -449,7 +453,6 @@ export default function App() {
                   )}
                 </div>
               ) : (
-                /* 編輯模式：可修改內容、調整順序、刪除、新增 */
                 <div className="bg-slate-950/90 p-3 rounded-xl border border-sky-500/40 space-y-2.5">
                   <div className="space-y-2 max-h-64 overflow-y-auto pr-0.5">
                     {draftTemplates.map((item, idx) => (
@@ -489,7 +492,6 @@ export default function App() {
                     ))}
                   </div>
 
-                  {/* 新增一筆常用語 */}
                   <div className="flex items-center gap-1.5 pt-1 border-t border-slate-800">
                     <input
                       type="text"
@@ -539,7 +541,35 @@ export default function App() {
               />
             </div>
 
-            {/* 選擇「立即廣播」或「預約今日指定時間（單次）」 */}
+            {/* 選擇「有聲廣播（文字＋語音）」或「無聲廣播（純文字）」 */}
+            <div className="bg-slate-950/80 p-2.5 rounded-xl border border-slate-800">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWithSound(true)}
+                  className={`py-2.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
+                    withSound
+                      ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                      : 'bg-slate-900 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <Volume2 className="w-4 h-4" /> 有聲（文字＋語音）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setWithSound(false)}
+                  className={`py-2.5 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
+                    !withSound
+                      ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                      : 'bg-slate-900 border-slate-800 text-slate-400'
+                  }`}
+                >
+                  <VolumeX className="w-4 h-4" /> 無聲（純文字彈窗）
+                </button>
+              </div>
+            </div>
+
+            {/* 選擇「立即發送」或「預約今日時間」 */}
             <div className="bg-slate-950/80 p-3 rounded-xl border border-slate-800 space-y-2.5">
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -606,12 +636,12 @@ export default function App() {
                 {sendMode === 'delay' ? (
                   <>
                     <CalendarClock className="w-5 h-5" />
-                    {sending ? '預約中...' : `預約 ${delayTime} 廣播`}
+                    {sending ? '預約中...' : `預約 ${delayTime} (${withSound ? '有聲' : '無聲'})`}
                   </>
                 ) : (
                   <>
                     <Send className="w-5 h-5" />
-                    {sending ? '傳送中...' : '立即廣播'}
+                    {sending ? '傳送中...' : `立即廣播 (${withSound ? '有聲' : '無聲'})`}
                   </>
                 )}
               </button>
@@ -622,7 +652,7 @@ export default function App() {
           {pendingDelayed.length > 0 && (
             <div className="bg-purple-950/20 border border-purple-500/30 p-3.5 rounded-2xl">
               <h3 className="text-xs font-bold text-purple-300 mb-2 flex items-center gap-1.5">
-                <CalendarClock className="w-4 h-4" /> 待執行預約（可關閉網頁，時間到自動喊）
+                <CalendarClock className="w-4 h-4" /> 待執行預約（可關閉網頁，時間到自動執行）
               </h3>
               <div className="space-y-2">
                 {pendingDelayed.map((item) => (
@@ -635,8 +665,12 @@ export default function App() {
                         <span className="text-purple-400 font-mono font-bold text-base">
                           {item.triggerTimeStr}
                         </span>
-                        <span className="text-[11px] bg-purple-500/20 text-purple-300 px-2 py-0.5 rounded">
-                          單次預約
+                        <span className={`text-[11px] px-2 py-0.5 rounded font-medium ${
+                          item.withSound === false
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-emerald-500/20 text-emerald-300'
+                        }`}>
+                          {item.withSound === false ? '無聲純文字' : '有聲廣播'}
                         </span>
                       </div>
                       <p className="text-slate-200 text-sm mt-0.5 truncate">{item.text}</p>
@@ -668,19 +702,27 @@ export default function App() {
                 >
                   <div className="min-w-0 flex-1">
                     <p className="text-slate-200 text-sm truncate">{item.text}</p>
-                    <span className="text-[11px] text-slate-500 flex items-center gap-1 mt-0.5">
+                    <span className="text-[11px] text-slate-500 flex items-center gap-1.5 mt-0.5">
                       <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-                      {item.type === 'delayed' ? `預約 ${item.triggerTimeStr} 已到點` : (
-                        new Date(item.createdAt).toLocaleTimeString('zh-TW', {
-                          hour: '2-digit',
-                          minute: '2-digit'
-                        })
-                      )}
+                      <span>
+                        {item.type === 'delayed' ? `預約 ${item.triggerTimeStr} 已到點` : (
+                          new Date(item.createdAt).toLocaleTimeString('zh-TW', {
+                            hour: '2-digit',
+                            minute: '2-digit'
+                          })
+                        )}
+                      </span>
+                      <span className={item.withSound === false ? 'text-amber-400/80' : 'text-emerald-400/80'}>
+                        • {item.withSound === false ? '無聲' : '有聲'}
+                      </span>
                     </span>
                   </div>
                   <button
                     type="button"
-                    onClick={() => setText(item.text)}
+                    onClick={() => {
+                      setText(item.text);
+                      setWithSound(item.withSound !== false);
+                    }}
                     className="p-2 text-slate-400 active:text-sky-400 bg-slate-800 rounded-lg shrink-0"
                     title="帶入此句"
                   >
@@ -726,6 +768,32 @@ export default function App() {
               </div>
             </div>
 
+            {/* 每日排程聲音模式選擇 */}
+            <div className="grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                onClick={() => setSchedWithSound(true)}
+                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
+                  schedWithSound
+                    ? 'bg-emerald-500/20 border-emerald-400 text-emerald-300'
+                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                }`}
+              >
+                <Volume2 className="w-3.5 h-3.5" /> 有聲（文字＋語音）
+              </button>
+              <button
+                type="button"
+                onClick={() => setSchedWithSound(false)}
+                className={`py-2 px-3 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 border transition ${
+                  !schedWithSound
+                    ? 'bg-amber-500/20 border-amber-400 text-amber-300'
+                    : 'bg-slate-950 border-slate-800 text-slate-400'
+                }`}
+              >
+                <VolumeX className="w-3.5 h-3.5" /> 無聲（純文字）
+              </button>
+            </div>
+
             <div>
               <label className="text-xs text-slate-400 mb-1 block">每日固定提醒內容</label>
               <textarea
@@ -735,7 +803,6 @@ export default function App() {
                 placeholder="例如：開始做掃地工作。"
                 className="w-full bg-slate-950 border border-slate-700 rounded-xl p-3 text-base text-white focus:border-amber-400 outline-none"
               />
-              {/* 同步顯示你自訂的常用廣播指令 */}
               <div className="flex flex-wrap gap-1.5 mt-2">
                 {templates.map((tpl, i) => (
                   <button
@@ -778,6 +845,13 @@ export default function App() {
                       <div className="flex items-center gap-2">
                         <span className="text-amber-400 font-mono font-bold text-lg">
                           {item.time}
+                        </span>
+                        <span className={`text-[11px] px-2 py-0.5 rounded font-medium ${
+                          item.withSound === false
+                            ? 'bg-amber-500/20 text-amber-300'
+                            : 'bg-emerald-500/20 text-emerald-300'
+                        }`}>
+                          {item.withSound === false ? '無聲' : '有聲'}
                         </span>
                         <span className="text-[11px] text-slate-500 bg-slate-950 px-2 py-0.5 rounded">
                           {item.duration || 30}秒
